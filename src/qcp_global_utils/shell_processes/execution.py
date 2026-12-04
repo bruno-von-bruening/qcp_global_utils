@@ -1,7 +1,7 @@
 from . import *
 from ..pydantic.pydantic import file, directory
 from qcp_global_utils.util.import_helper import val_call
-import signal, os, time
+import signal, os, time, re
 
 
 @validate_call
@@ -184,7 +184,11 @@ def run_shell_command(
         
 
     if p.returncode!=0:
-        message=f"Process {p.pid} failed with code {p.returncode} (command was: \'{cmd}\'): STDOUT={stdout}\nSTDERR={stderr}"
+        message=f"Process {p.pid} failed with code {p.returncode} (command was: \'{cmd}\'): "+ \
+                f"STDOUT="+'\n'.join(stdout)+"\nSTDERR="+'\n'.join(stderr)
+        def clean_output(text):
+            return re.sub(r'\x1b\[[0-9;]*m', '', text)
+        message=clean_output(message)
         if not uncritical:
             raise Exception(message)
         else:

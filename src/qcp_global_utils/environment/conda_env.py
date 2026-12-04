@@ -1,6 +1,6 @@
 from . import *
 
-def get_conda_base() -> directory:
+def get_conda_base() -> pdtc_directory:
     """ Return base bath of conda setup (through conda executable)"""
 
     # Get the conda executable
@@ -33,8 +33,8 @@ def get_current_conda_env() -> str:
     return env_name
 
 @validate_call
-def get_python_from_conda_env(env_name: str, base:directory=None
-    ) -> file:
+def get_python_from_conda_env(env_name: str, base:pdtc_directory=None
+    ) -> pdtc_file:
     if isinstance(base, type(None)):
         base=get_conda_base()
     assert isinstance(base, str)

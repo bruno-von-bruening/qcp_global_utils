@@ -188,6 +188,7 @@ def main(
     conda_env_file: pdtc_file|None=None,
     test:bool=True,
     no_update:bool=False,
+    diff:bool=False,
 ) -> None:
     
     update=not no_update
@@ -233,6 +234,14 @@ def main(
             conda_update_env(new_env_file)
         except Exception as ex:
             raise Exception(f"Could not update conda environment from file {new_env_file}: {ex}")
+    if diff:
+        cmd=f"nvim -d {new_env_file} {conda_env_file}"
+        try:
+            # from qcp_global_utils.shell_processes.execution import run_shell_command
+            import subprocess as sp
+            sp.run( cmd, shell=True)
+        except Exception as ex:
+            warn(f"Could not do diff: {ex}")
 
     return new_env_file
 
@@ -264,12 +273,16 @@ def main_parser(MAIN_PKG, DEPENDENCIES):
     )
     add( '--prepare_clone', action='store_true', 
         help=f"Drop a bash script that clones the repository")
+    add( '--diff', action='store_true',
+        help=f"open vim diff (if installed)"
+    )
     args=par.parse_args()
     conda_env_file=args.env_file
     test=args.test
+    diff=args.diff
 
     if args.prepare_clone:
         export_clone_script(MAIN_PKG)
         return
 
-    main(MAIN_PKG, DEPENDENCIES, conda_env_file=conda_env_file, test=test, no_update=args.no_update)
+    main(MAIN_PKG, DEPENDENCIES, conda_env_file=conda_env_file, test=test, no_update=args.no_update, diff=diff)

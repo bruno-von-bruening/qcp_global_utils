@@ -1,4 +1,5 @@
 from . import *
+from contextlib import contextmanager
 import time, re
 
 from qcp_global_utils.pydantic.pydantic import myBaseModel
@@ -85,6 +86,26 @@ class Tracker(Tracker):
     @validate_call
     def add_time_point(self, key:str, time: float | None = None):
         self.time_points.append(time_point(key, time))
+
+    @contextmanager
+    @validate_call
+    def timer(self, tag: str):
+        """Record the duration of a block under tag, even if it raises."""
+        start_key = f"{tag}:start"
+        time_start = now()
+        self.add_time_point(start_key, time=time_start)
+        try:
+            yield self
+        finally:
+            time_end = now()
+            self.add_time_point(tag, time=time_end)
+            self.periods.append(period(
+                start_key=start_key,
+                end_key=tag,
+                time_start=time_start,
+                time_end=time_end,
+            ))
+
     @validate_call
     def add_period(self, start_key: str|None=None, end_key: str|None=None, print=False):
 
