@@ -12,3 +12,10 @@ Then follow the steps:
 2. run qcp_export_envo.py -f <the old envo file> (this will update dependencies)
 3. if dirty make a commit and pip install to current envo!
 3. vimdiff (v -d ) and adopt the changes!
+
+# For install maintenance
+The qcp_export is also installed when installing other pip project (so only works if its the last).
+How can I tell which is the main project from which qcp_export_envo should be sourced then?
+
+## smaller test
+Do not wipe the conda but just update it (use --test-fast option for that!)

@@ -4,6 +4,9 @@ from . import *
 import importlib,  os
 import datetime
 import re, copy
+from pathlib import Path
+from stat import S_IMODE
+from tempfile import NamedTemporaryFile
 from typing import List
 from pydantic import validate_call; val_call=validate_call(config=dict(arbitrary_types_allowed=True))
 
@@ -71,43 +74,115 @@ def make_versions(pacs:List[str]) -> dict:
     # dump versions to file
     return versions
 
-def update_env(conda_env:dict, remotes:dict, name=None) -> dict:
+_SELF_INSTALL = re.compile(r"(?:-e\s+|--editable(?:\s+|=))?\.{1,2}/?")
 
-    new_env=copy.deepcopy(conda_env.copy())
-    if name:
-        new_env['name']=name
-    else:
-        new_env['name']=make_test_name(new_env['name'])
 
-    # The versions will go into dependencies
-    if not 'dependencies' in new_env:
-        new_env['dependencies']=list()
-    deps=new_env['dependencies']
+def _github_https_url(url):
+    return url.replace("git+ssh://git@github.com/", "git+https://github.com/", 1)
 
-    # Check if pip dependencies are already there (should be dict of length 1 {pip: <list>}) else make empty list
-    pip_dep=dict(pip=list())
-    pos=-1
-    for i,dep in enumerate(deps):
-        if isinstance(dep, dict) and 'pip' in dep:
-            pip_dep=dep
-            pos=i
-            break
-    pips=pip_dep['pip']
 
-    # Update the list
-    # remotes.pop('qcpAPI', None)  # qcpAPI is installed through conda, not pip
-    for pac,path in remotes.items():
-        pattern=f"^git\\+ssh://git@github.com/bruno-von-bruening/{pac}.git"
-        # Drop old entries
-        for dep in pips:
-            if re.match(pattern, dep):
-                debug(f"Removing old dependency entry {dep}")
-                pips.remove(dep)
-        pips.append(path)
-    pip_dep['pip']=pips
-    new_env['dependencies'][pos]=pip_dep
+def _replace_self_install(pips, self_pin):
+    repo, _, _ = self_pin.rpartition("@")
+    remote_pattern = re.compile(rf"{re.escape(_github_https_url(repo))}(?:@[^#]+)?(?:#.*)?")
+    local = []
+    remote = []
+    for index, dep in enumerate(pips):
+        if not isinstance(dep, str):
+            continue
+        if _SELF_INSTALL.fullmatch(dep.strip()):
+            local.append(index)
+        elif remote_pattern.fullmatch(_github_https_url(dep)):
+            remote.append(index)
+    matches = remote + local
+    if not matches:
+        return False
 
+    # Keep the existing repository entry and its comment, if present.
+    pips[matches[0]] = self_pin
+    for index in sorted(matches[1:], reverse=True):
+        del pips[index]
+    return True
+
+
+def _update_pip_dependencies(env, remotes, self_pin=None):
+    if not remotes and self_pin is None:
+        return
+
+    deps = env.get("dependencies")
+    pip_dep = next((dep for dep in (deps or []) if isinstance(dep, dict) and "pip" in dep), None)
+    if not remotes and (pip_dep is None or not pip_dep["pip"]):
+        return
+    if deps is None:
+        deps = env["dependencies"] = []
+    if pip_dep is None:
+        pip_dep = {"pip": []}
+        deps.append(pip_dep)
+    if pip_dep["pip"] is None:
+        pip_dep["pip"] = []
+    pips = pip_dep["pip"]
+
+    replaced_self = self_pin is not None and _replace_self_install(pips, self_pin)
+    for package, path in remotes.items():
+        if replaced_self and path == self_pin:
+            continue
+        repo = re.escape(package.removesuffix(".git"))
+        pattern = re.compile(
+            rf"(git\+(?:ssh://git@|https://)github\.com/bruno-von-bruening/{repo}\.git)"
+            r"(?:@([^#]+))?(#.*)?"
+        )
+        new_pin = pattern.fullmatch(path)
+        found = False
+        for index, dep in enumerate(pips):
+            match = pattern.fullmatch(dep) if isinstance(dep, str) else None
+            if match is None:
+                continue
+            found = True
+            old_url, _, fragment = match.groups()
+            if new_pin and new_pin[2]:
+                pips[index] = f"{old_url}@{new_pin[2]}{new_pin[3] or fragment or ''}"
+            else:
+                pips[index] = path
+        if not found:
+            pips.append(path)
+
+
+def update_env(conda_env:dict, remotes:dict, name=None, *, self_pin: str|None=None) -> dict:
+    """Copy a recipe and update its pip pins.
+
+    Set self_pin to replace a checkout install (such as '..' or '-e ..') with a
+    single repository pin, reusing an existing entry for that repository.
+    """
+    new_env = copy.deepcopy(conda_env)
+    new_env["name"] = name or make_test_name(new_env["name"])
+    _update_pip_dependencies(new_env, remotes, self_pin)
     return new_env
+
+
+def _write_env_in_place(filename, remotes):
+    recipe = Path(filename).resolve()
+    recipe_yaml = make_special_yaml()
+    recipe_yaml.preserve_quotes = True
+    with recipe.open(encoding="utf-8") as source:
+        original = recipe_yaml.load(source)
+        mode = S_IMODE(os.fstat(source.fileno()).st_mode)
+    updated = copy.deepcopy(original)
+    _update_pip_dependencies(updated, remotes)
+    if updated == original:
+        return
+
+    temporary_path = None
+    try:
+        with NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=recipe.parent, prefix=f".{recipe.name}.", delete=False
+        ) as temporary:
+            temporary_path = Path(temporary.name)
+            recipe_yaml.dump(updated, temporary)
+            os.fchmod(temporary.fileno(), mode)
+        os.replace(temporary_path, recipe)
+    finally:
+        if temporary_path is not None:
+            temporary_path.unlink(missing_ok=True)
+
 
 _DIRTY_RE = re.compile(r'\+g?[0-9a-fA-F]+\.d\d+')   # version contains dirty tag
 
@@ -189,8 +264,11 @@ def main(
     test:bool=True,
     no_update:bool=False,
     diff:bool=False,
+    in_place:bool=False,
 ) -> None:
-    
+    if in_place and (not conda_env_file or no_update or diff):
+        raise ValueError("in_place requires conda_env_file and excludes no_update and diff")
+
     update=not no_update
 
     if update:
@@ -198,10 +276,11 @@ def main(
             main_package,
             *dependencies
         ]
-        versions_file=drop_versions(packages)
-
-        # Load versions from file
-        versions=load_json_or_yaml(versions_file)
+        if in_place:
+            versions=make_versions(dependencies)
+        else:
+            versions_file=drop_versions(packages)
+            versions=load_json_or_yaml(versions_file)
 
         brunos_git='git+ssh://git@github.com/bruno-von-bruening'
         remotes=dict( (pac, generate_remote(brunos_git, pac, version=ver)) for pac,ver in versions.items() if not pac.startswith('_') and pac in dependencies )
@@ -210,7 +289,10 @@ def main(
             print(f"Neither update nor test requested, nothing to do!")
 
     # Write new conda environment file
-    if conda_env_file:
+    if in_place:
+        _write_env_in_place(conda_env_file, remotes)
+        new_env_file=conda_env_file
+    elif conda_env_file:
         # Load conda environment file
         env_content=load_json_or_yaml(conda_env_file)
         if not no_update:
@@ -254,7 +336,8 @@ def main_parser(MAIN_PKG, DEPENDENCIES):
     "If a conda environment file is provided, then update it with the current package versions." 
     epilog='\n'.join(["Example usage:"]+[ f"  - {x} : {y}" for x,y in [
         ('Print current environment info to file', 'qcp_export_envo.py'),
-        ('Update existing conda environment file', 'qcp_export_envo.py -f <my_envo>.yaml'),
+        ('Export an updated copy of the recipe', 'qcp_export_envo.py -f <my_envo>.yaml'),
+        ('Update the existing recipe', 'qcp_export_envo.py --in-place -f <my_envo>.yaml'),
         ('Test updated conda environment', 'qcp_export_envo.py -f <my_envo>.yaml -t'),
     ] ] +[
         f"Finally activate this environment and check if it passes the tests."
@@ -268,6 +351,9 @@ def main_parser(MAIN_PKG, DEPENDENCIES):
     add( '--no-update', '-n', action='store_true',
         help="If set, then do not update the conda environment file. but just test it"
     )
+    add('--in-place', action='store_true',
+        help="Update the recipe passed to -f without creating an export copy or version report."
+    )
     add( '--test', '-t', action='store_true',
         help="If set, then do not write the updated environment to file, just print it."
     )
@@ -277,6 +363,8 @@ def main_parser(MAIN_PKG, DEPENDENCIES):
         help=f"open vim diff (if installed)"
     )
     args=par.parse_args()
+    if args.in_place and (not args.env_file or args.no_update or args.diff or args.prepare_clone):
+        par.error("--in-place requires --env-file and excludes --no-update, --diff, and --prepare_clone")
     conda_env_file=args.env_file
     test=args.test
     diff=args.diff
@@ -285,4 +373,5 @@ def main_parser(MAIN_PKG, DEPENDENCIES):
         export_clone_script(MAIN_PKG)
         return
 
-    main(MAIN_PKG, DEPENDENCIES, conda_env_file=conda_env_file, test=test, no_update=args.no_update, diff=diff)
+    main(MAIN_PKG, DEPENDENCIES, conda_env_file=conda_env_file, test=test, no_update=args.no_update,
+         diff=diff, in_place=args.in_place)
