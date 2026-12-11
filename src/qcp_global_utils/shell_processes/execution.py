@@ -184,11 +184,19 @@ def run_shell_command(
         
 
     if p.returncode!=0:
-        message=f"Process {p.pid} failed with code {p.returncode} (command was: \'{cmd}\'): "+ \
-                f"STDOUT="+'\n'.join(stdout)+"\nSTDERR="+'\n'.join(stderr)
-        def clean_output(text):
-            return re.sub(r'\x1b\[[0-9;]*m', '', text)
-        message=clean_output(message)
+        # Align each continuation line with the first character of its stream.
+        def format_stream(label, output):
+            prefix = f"{label}= "
+            text = output if isinstance(output, str) else "\n".join(output)
+            continuation = "\n" + " " * len(prefix)
+            return prefix + continuation.join(text.splitlines())
+
+        message = "\n".join([
+            f"Process {p.pid} failed with code {p.returncode} (command was: '{cmd}'):",
+            format_stream("STDOUT", stdout),
+            format_stream("STDERR", stderr),
+        ])
+        message = re.sub(r'\x1b\[[0-9;]*m', '', message)
         if not uncritical:
             raise Exception(message)
         else:
