@@ -1,6 +1,8 @@
 from qcp_global_utils.util.import_helper import *
 import re
 
+from packaging.version import Version as PEP440Version
+
 from qcp_global_utils.pydantic.pydantic import myBaseModel
 
 from . import *
@@ -52,58 +54,48 @@ def get_version_hash(version_tag:str, package_name:str|None=None) -> str:
         version=version[1:]
         return version
 def check_version(version_tag):
-    assert re.fullmatch(VERSION_EXPECTED_FORM, version_tag), f"Cannot process version {version_tag} of package {package_name}. Expected format: {VERSION_EXPECTED_FORM_READABLE}"
+    assert re.fullmatch(VERSION_EXPECTED_FORM, version_tag), f"Cannot process version {version_tag}. Expected format: {VERSION_EXPECTED_FORM_READABLE}"
 
 class Version(myBaseModel):
     major: int
     minor: int
     patch: int|None=None # could be dev[i]
     dev: int|None=None # could be dev[i]
-    commit_hash: str = None
-    dirty_info: int|str = None
-    dirty_date: Tuple[int,int,int]=None
+    commit_hash: str|None = None
+    dirty_info: int|str|None = None
+    dirty_date: Tuple[int,int,int]|None = None
     @property
     def string(self):
-        kw=self.model_dump()
-        ver_tag='.'.join([str(x) for x in [self.major,self.minor,self.patch] if x is not None])
-        if self.dev is not None: ver_tag+=f".dev{self.dev}"
-        date=kw['dirty_date']
-        date=f"{date[0]:02d}{date[1]:02d}{date[2]}"
-        return  ver_tag+ f"+g{kw['commit_hash']}d{kw['dirty_info']}.d{date}"
+        version = ".".join(str(part) for part in (self.major, self.minor, self.patch) if part is not None)
+        if self.dev is not None:
+            version += f".dev{self.dev}"
+        if self.commit_hash is not None:
+            version += f"+g{self.commit_hash}"
+            if self.dirty_info is not None:
+                version += f"d{self.dirty_info}"
+            if self.dirty_date is not None:
+                year, month, day = self.dirty_date
+                version += f".d{year:04d}{month:02d}{day:02d}"
+        return version
 class Version(Version):
     def __init__(self,*args,**kwargs):
         if len(args)==1:
             assert len(kwargs)==0, f"Both kwargs and args provided"
-            new_kwargs=dict()
             ver=args[0]
             assert isinstance(ver,str), f"Not a string {ver}"
             check_version(ver)
-            try:
-                version_int,dirties=ver.split('+')
-                tag=f".dev"
-                version_int,*rest =version_int.split(tag)
-                if len(rest)==1:
-                    new_kwargs.update(dev=int(rest[0]))
-                elif len(rest)>1: raise Exception(f"More than one dev tag!: {ver}")
-                tags=['major','minor','patch']
-                vv=version_int.split('.')
-                new_kwargs.update( dict([ 
-                                         (k,int(v)) for k,v in zip(tags,vv)
-                ]))
+            parsed = PEP440Version(ver)
+            kwargs = dict(zip(("major", "minor", "patch"), parsed.release))
+            kwargs["dev"] = parsed.dev
 
-                git_tag,date_tag=dirties.split('.')
-
-                git_tag,*dirty_v=git_tag.split('d')
-                if len(dirty_v)==1:
-                    new_kwargs['dirty_info']=dirty_v[0]
-                elif len(dirty_v)>1: raise Exception(f"Multiple dirty tags found: {dirty_v}")
-
-                new_kwargs['commit_hash']=git_tag[1:]
-                new_kwargs['dirty_date']=(float(date_tag[1:5]),float(date_tag[5:7]), float(date_tag[7:9]) )
-
-            except Exception as ex:
-                raise Exception(f"Problem in processing {ver}: {str(ex)}") from ex
-            kwargs=new_kwargs
+            _, _, local = ver.partition("+")
+            if local:
+                git_tag, _, date = local.partition(".d")
+                kwargs["commit_hash"] = git_tag.removeprefix("g")
+                if date:
+                    if len(date) != 8:
+                        raise ValueError(f"Expected an eight-digit dirty date in {ver}")
+                    kwargs["dirty_date"] = (int(date[:4]), int(date[4:6]), int(date[6:]))
 
         elif len(args)>1: raise Exception(f"Expected none or one positional argument got {len(args)}")
         super().__init__(**kwargs)
