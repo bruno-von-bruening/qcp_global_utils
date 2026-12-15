@@ -1,12 +1,13 @@
 from . import *
 from ..pydantic.pydantic import file, directory
 from qcp_global_utils.util.import_helper import val_call
-import signal, os, time, re
+import signal, os, time, re, shlex
+from typing import Sequence
 
 
 @validate_call
 def run_shell_command(
-    cmd:str, 
+    cmd: str | Sequence[str],
     positional_args: list=[],
     keyword_args: dict={},
     stdout_file: str|None='shell_output.out' , stderr_file: str|None='shell_output.err', 
@@ -16,8 +17,10 @@ def run_shell_command(
     resources_refresh: float=2,
     periodic_check: Callable|None=None,
     refresh: float=2,
-) -> Dict[str,Any]:
+) -> Dict[str, Any]:
     """
+        Argument sequences are shell-quoted with shlex.join.
+
         time_limit: time in seconds after which to abort execution automatically (not implemented yer)
         extra_return: error_code and pid
 
@@ -38,11 +41,13 @@ def run_shell_command(
                 if v:
                     args_line+=[ f"--{k}"] 
             else:
-                args_line+=[ f"--{k} {v}" ]
-        
-        cmd=cmd if len(args_line)==0 else cmd+' '+' '.join(args_line) 
-        return cmd
+                args_line.extend((f"--{k}", str(v)))
 
+        if isinstance(cmd, str):
+            return cmd + " " + " ".join(args_line) if args_line else cmd
+        return shlex.join([*cmd, *args_line])
+
+    raw_shell_command = isinstance(cmd, str)
     cmd=decorate_command(cmd, positional_args, keyword_args)
     
     # Escape parentheses if they are not already escaped
@@ -67,10 +72,11 @@ def run_shell_command(
             i += 1
         return result
     
-    cmd = escape_parentheses(cmd)
+    if raw_shell_command:
+        cmd = escape_parentheses(cmd)
 
     com=f"There are already redirections (\'>\') in your command, provide them with designated keywords.\nSupplied command string was: \'{cmd}\'"
-    if not stdout_file is None or stderr_file is not None:
+    if raw_shell_command and (stdout_file is not None or stderr_file is not None):
         assert not '>' in cmd, com
 
 
