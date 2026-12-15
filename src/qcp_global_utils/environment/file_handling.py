@@ -1,3 +1,8 @@
+import gzip
+import lzma
+import shutil
+from tempfile import NamedTemporaryFile
+
 from . import *
 
 from qcp_global_utils.shell_processes.execution import run_shell_command
@@ -201,21 +206,50 @@ def dump_content_to_file(content, output_file:str) -> pdtc_file:
     return output_file
 
 @validate_call
-def compress_file(the_file:pdtc_file, compression_type:str='xz', compression_level:int|None=None) -> pdtc_file:
+def compress_file(
+    the_file: pdtc_file,
+    compression_type: Literal["xz", "gz"] = "xz",
+    compression_level: int | None = None,
+    *,
+    keep_source: bool = False,
+    overwrite: bool = False,
+) -> pdtc_file:
+    """Stream a regular file to a sibling archive and return the archive path.
+
+    Publish the complete archive atomically before removing the source.
+    An existing archive raises FileExistsError unless overwrite is enabled.
     """
-    Compresses file with either xz or gz method
-    Could also implement thread usage for xz if performance needs to be improved
-    """
+    if os.path.islink(the_file) or not os.path.isfile(the_file):
+        raise ValueError(f"expected a regular source file: {the_file}")
+    if the_file.endswith(f".{compression_type}"):
+        raise ValueError(f"source already has the .{compression_type} suffix: {the_file}")
+    if not keep_source and os.stat(the_file).st_nlink > 1:
+        raise ValueError(f"source has multiple hard links: {the_file}")
 
-    known_compression=['xz','gz']
-    assert compression_type in known_compression, f"Unkown compression type: \'{compression_type}\'"
-
-    comp_level=f"-{compression_level}" if compression_level is not None else ''
-
-    run_shell_command(
-        ' '.join([compression_type, comp_level, the_file ])
-    )
-    compressed_file=f"{the_file}.xz"
-    assert  os.path.isfile(compressed_file), compressed_file
-
-    return compressed_file
+    archive = f"{the_file}.{compression_type}"
+    if not overwrite and os.path.lexists(archive):
+        raise FileExistsError(archive)
+    level = 6 if compression_level is None else compression_level
+    output = NamedTemporaryFile(dir=os.path.dirname(archive) or ".", delete=False)
+    temporary = output.name
+    try:
+        with output, open(the_file, "rb") as source:
+            if compression_type == "xz":
+                stream = lzma.LZMAFile(output, "wb", preset=level)
+            else:
+                stream = gzip.GzipFile(filename=os.path.basename(the_file), mode="wb",
+                                       fileobj=output, compresslevel=level)
+            with stream:
+                shutil.copyfileobj(source, stream)
+        shutil.copystat(the_file, temporary)
+        if overwrite:
+            os.replace(temporary, archive)
+        else:
+            # Link atomically so a concurrent publisher cannot be overwritten.
+            os.link(temporary, archive)
+    finally:
+        if os.path.lexists(temporary):
+            os.unlink(temporary)
+    if not keep_source:
+        os.unlink(the_file)
+    return archive
