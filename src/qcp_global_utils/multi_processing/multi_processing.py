@@ -1,5 +1,6 @@
 from . import *
 import multiprocessing as mp
+from concurrent.futures import ProcessPoolExecutor, as_completed
 
 from qcp_global_utils.pydantic.pydantic import myBaseModel
 
@@ -30,78 +31,58 @@ def spawn_workers(jobs:List[job], num_processes:int):
     return finished_jobs
 
 
-from . import *
 
+class JobQueue:
+    """Reuse a bounded process pool across batches of picklable jobs."""
 
+    @val_cal
+    def __init__(self, number_of_workers: int = Field(default=1, ge=1)):
+        self.number_of_workers = number_of_workers
+        self._pool = None
+
+    def __enter__(self):
+        if self._pool is not None:
+            raise RuntimeError("JobQueue is already active")
+        self._pool = ProcessPoolExecutor(max_workers=self.number_of_workers)
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        try:
+            self._pool.shutdown(wait=True)
+        finally:
+            self._pool = None
+
+    @val_cal
+    def run(self, jobs: List[job]) -> List:
+        """Run a batch, returning results in input order or raising on failure."""
+        if self._pool is None:
+            raise RuntimeError("use JobQueue inside a with statement")
+        if not jobs:
+            return []
+
+        results = [None] * len(jobs)
+        indices = {
+            self._pool.submit(task.function, *task.args, **task.kwargs): index
+            for index, task in enumerate(jobs)
+        }
+        completed = as_completed(indices)
+        try:
+            from tqdm import tqdm
+        except ModuleNotFoundError as exc:
+            if exc.name != "tqdm":
+                raise
+        else:
+            completed = tqdm(completed, total=len(jobs), dynamic_ncols=True)
+
+        for future in completed:
+            results[indices[future]] = future.result()
+        return results
 
 
 @val_cal
-def make_queue(jobs:List[job], number_of_workers:int=Field(default=1, ge=1)) -> List:
-    def job_wrapper(queue_todo,queue_done):
-        """ As long as there are items in the queue continue processing the next item"""
-        while not queue_todo.empty():
-            instruction=queue_todo.get()
-            id=instruction['id']
-            j=job(**instruction['job'])
-            
-            the_return = j.run()
-
-            queue_done.put({'id':id,'job':j.model_dump(), 'return':the_return})
-
-    import os
-    max_processes=os.cpu_count()
-    buffer=4
-    assert max_processes>buffer
-    if number_of_workers>max_processes-buffer:
-        print(f"WARNING: Requested of number of workers ({number_of_workers}) is larger than number of available cores {max_processes} minus buffer={buffer}. Setting number of workers to {max_processes-buffer}")
-        number_of_workers=max_processes-buffer
-    print(f"Got {len(jobs)} jobs.")
-    # Get an id for every job
-    jobs_with_id=[]
-    for id,j in enumerate(jobs):
-        jobs_with_id.append( {'id':id,'job':j.model_dump()})
-    
-    # Prepare the queue
-    q=mp.Queue()
-    q_done=mp.Queue()
-    [ q.put(x) for x in jobs_with_id ]
-
-    # Start the runs
-    processes=[ mp.Process(target=job_wrapper, args=(q,q_done)) for i in range(number_of_workers) ]
-    for p in processes:
-        p.start()
-
-    # wait for the runs
-    import tqdm
-    import time
-    len_queue=len(jobs)
-    old_qsize=0
-    with tqdm.tqdm(total=len_queue, initial=old_qsize, dynamic_ncols=True) as pbar:
-        while True:
-            qsize=q_done.qsize()
-            pbar.total = len_queue
-            if qsize!=old_qsize:
-                pbar.update(qsize-old_qsize)
-                    # pbar.set_postfix(
-                    #     {
-                    #         "r,f,w": (pending,failed,recent_worker),
-                    #     }
-                    # )
-            old_qsize=qsize
-            if qsize>=len_queue:
-                break
-            time.sleep(.2)
-    for p in processes:
-        p.join()
-
-    # Return the results (in the order of jobs received)
-    assert q_done.qsize()==len(jobs)
-    results=[ q_done.get() for i in range(q_done.qsize())]
-    results_sort=sorted(results, key=lambda x:x['id'])
-    return [ r['return'] for r in results_sort ]
-
-
-
-
-
-
+def make_queue(jobs: List[job], number_of_workers: int = Field(default=1, ge=1)) -> List:
+    """Run a single batch in a process pool and return results in input order."""
+    if not jobs:
+        return []
+    with JobQueue(number_of_workers=min(number_of_workers, len(jobs))) as queue:
+        return queue.run(jobs)
