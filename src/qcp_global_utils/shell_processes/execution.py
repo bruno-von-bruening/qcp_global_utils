@@ -88,12 +88,6 @@ def run_shell_command(
         process_std=True
         cmd=cmd+f" 2> {stderr_file}"
 
-    # I may run my main window within a tmux session (or zoomed in whatsoever)
-    # The output display will depend on that and maybe even get truncated (python rich)
-    # COLUMNS should fix that within bashb
-    if process_std:
-        cmd=f"stty cols 120 2>/dev/null || true; {cmd}"  # on zsh also export COLUMNS=120 would work
-    
     @val_call
     def get_out(base_str:str, the_file:file) -> str:
         with open(the_file,'r') as rd:
@@ -111,6 +105,8 @@ def run_shell_command(
         cmd,
         shell=True,
         executable="/bin/bash",
+        # Set the width of captured output only in the child environment.
+        env={**os.environ, "COLUMNS": "120"} if process_std else None,
         stderr=sp.PIPE,
         stdout=sp.PIPE,
         start_new_session=True,  # replaces preexec_fn=os.setsid
