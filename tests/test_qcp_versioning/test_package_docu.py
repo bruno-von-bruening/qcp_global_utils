@@ -129,3 +129,22 @@ def test_in_place_cli_requires_recipe(monkeypatch):
     with pytest.raises(SystemExit) as exc:
         package_docu.main_parser("qcpAPI", ["qcp_objects"])
     assert exc.value.code == 2
+
+
+def test_embedded_exporter_accepts_explicit_argv_and_command(recipe, capsys):
+    with pytest.raises(SystemExit) as exc:
+        package_docu.main_parser("example", ["qcp_objects"], argv=["--help"], command="example export")
+    assert exc.value.code == 0
+    assert "example export --in-place -f" in capsys.readouterr().out
+
+    package_docu.main_parser(
+        "example", ["qcp_objects"], argv=["--in-place", "-f", str(recipe)], command="example export"
+    )
+    assert PIN in recipe.read_text()
+
+
+def test_exporter_keeps_long_git_pin_and_comment_on_one_line(recipe, monkeypatch):
+    long_hash = "a" * 40
+    monkeypatch.setattr(package_docu, "load_version", lambda name: f"0.2.1.dev18+g{long_hash}")
+    package_docu.main("example", ["qcp_objects"], str(recipe), test=False, in_place=True)
+    assert f"'{REPO}@{long_hash}' # project pin" in recipe.read_text()

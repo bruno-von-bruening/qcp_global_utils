@@ -16,6 +16,8 @@ def make_special_yaml():
     from ruamel.yaml import YAML
     yaml = YAML()
     yaml.indent(mapping=2, sequence=2, offset=2)
+    # Keep pip Git URLs on one line so long pins remain valid YAML.
+    yaml.width = 4096
     yaml.sort_base_mapping_type_on_output = False
     return yaml
 
@@ -328,21 +330,23 @@ def main(
     return new_env_file
 
 
-def main_parser(MAIN_PKG, DEPENDENCIES):
+def main_parser(MAIN_PKG, DEPENDENCIES, *, argv=None, command=None):
+    """Run the shared exporter parser standalone or as a subcommand."""
 
     import argparse as ap
     desc="Export the conda environment with the current package versions." \
     "If nothing provided then just print a yaml file informing about the current environment." \
     "If a conda environment file is provided, then update it with the current package versions." 
+    example_command = command or 'qcp_export_envo.py'
     epilog='\n'.join(["Example usage:"]+[ f"  - {x} : {y}" for x,y in [
-        ('Print current environment info to file', 'qcp_export_envo.py'),
-        ('Export an updated copy of the recipe', 'qcp_export_envo.py -f <my_envo>.yaml'),
-        ('Update the existing recipe', 'qcp_export_envo.py --in-place -f <my_envo>.yaml'),
-        ('Test updated conda environment', 'qcp_export_envo.py -f <my_envo>.yaml -t'),
+        ('Print current environment info to file', f'{example_command}'),
+        ('Export an updated copy of the recipe', f'{example_command} -f <my_envo>.yaml'),
+        ('Update the existing recipe', f'{example_command} --in-place -f <my_envo>.yaml'),
+        ('Test updated conda environment', f'{example_command} -f <my_envo>.yaml -t'),
     ] ] +[
         f"Finally activate this environment and check if it passes the tests."
     ])
-    par=ap.ArgumentParser(description=desc, epilog=epilog, formatter_class=ap.RawDescriptionHelpFormatter)
+    par=ap.ArgumentParser(prog=command, description=desc, epilog=epilog, formatter_class=ap.RawDescriptionHelpFormatter)
     add=par.add_argument
     add( '--env-file', '-f', type=str, default=None,
         help="Path to the conda environment file. It will be update with current environment data (can be distable through --no-update)."
@@ -362,7 +366,7 @@ def main_parser(MAIN_PKG, DEPENDENCIES):
     add( '--diff', action='store_true',
         help=f"open vim diff (if installed)"
     )
-    args=par.parse_args()
+    args=par.parse_args(argv)
     if args.in_place and (not args.env_file or args.no_update or args.diff or args.prepare_clone):
         par.error("--in-place requires --env-file and excludes --no-update, --diff, and --prepare_clone")
     conda_env_file=args.env_file

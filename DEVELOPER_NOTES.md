@@ -19,3 +19,30 @@ How can I tell which is the main project from which qcp_export_envo should be so
 
 ## smaller test
 Do not wipe the conda but just update it (use --test-fast option for that!)
+
+## Conda import checks before committing
+
+A repository with a `src/` layout can call the shared checker from its Git
+pre-commit hook. Run the hook from the repository root with a launcher Python
+that has this version of `qcp_global_utils` installed.
+
+```python
+#!/usr/bin/env python
+try:
+    from qcp_global_utils.pre_commit import main
+except ImportError as error:
+    raise ImportError(
+        "Could not import the shared pre-commit checker. Activate the repository's "
+        "Conda environment and retry the Git hook."
+    ) from error
+
+raise SystemExit(main())
+```
+
+The checker reads the environment name from the canonical recipe under
+`install/` and requires that environment to be active. On a mismatch it exits with the
+activation command. With the expected environment active, it imports the
+checkout's Python modules and returns a failing exit status on import errors.
+Use `--recipe PATH` to select among recipes and `--source PATH` for a different
+source layout. Python hooks can import `check_conda_imports` from
+`qcp_global_utils.pre_commit` and test its boolean result.
