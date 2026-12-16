@@ -1,4 +1,5 @@
 from qcp_global_utils.util.import_helper import *
+from importlib import import_module
 import re
 
 from packaging.version import Version as PEP440Version
@@ -14,6 +15,24 @@ VERSION_EXPECTED_FORM = VERSION_1+r'(?:\+g?[0-9a-fA-F]+(?:\.d\d+)?)?'
 
 
 from pydantic import BaseModel
+
+
+def installed_commit_id(package_name: str, version: str) -> str | None:
+    """Read the setuptools-scm commit for a build without a local version label."""
+    if not re.fullmatch(VERSION_1, version):
+        return None
+    module_name = f"{package_name}._version"
+    try:
+        version_module = import_module(module_name)
+    except ModuleNotFoundError as error:
+        if error.name in (package_name, module_name):
+            return None
+        raise
+    commit_id = getattr(version_module, "__commit_id__", None)
+    if isinstance(commit_id, str) and re.fullmatch(r"g?[0-9a-fA-F]{7,64}", commit_id):
+        return commit_id.removeprefix("g")
+    return None
+
 
 @val_call
 def get_version_hash(version_tag:str, package_name:str|None=None) -> str:
@@ -36,7 +55,10 @@ def get_version_hash(version_tag:str, package_name:str|None=None) -> str:
     else:
         # Handle the meta
         if len(meta)<1:
-            version=version
+            commit = installed_commit_id(package_name, version_tag) if package_name else None
+            if commit is None:
+                raise ValueError(f"{package_name or version_tag} has no recorded Git revision")
+            return commit
         else:
             if len(meta)>1:
                 raise Exception(f"Cannot process version {version_tag}. Expected format: {VERSION_EXPECTED_FORM_READABLE} (meta is {meta})")

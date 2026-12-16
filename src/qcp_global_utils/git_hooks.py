@@ -15,6 +15,7 @@ from packaging.version import InvalidVersion, Version
 from ruamel.yaml import YAML
 
 from qcp_global_utils.convenience.chdir import chdir
+from qcp_versioning.helper import installed_commit_id
 from qcp_versioning.package_docu import _SELF_INSTALL, load_version
 
 from .pre_commit import check_imports, require_active_conda_env
@@ -46,15 +47,23 @@ def refresh_pins(recipe, exporter, packages):
     git("ls-files", "--error-unmatch", "--", recipe)
     if git("diff", "--name-only", "--", recipe):
         raise SystemExit(f"Stage or stash the unstaged changes to {recipe} before committing.")
-    builds = {package: _scm_build(load_version(package)) for package in packages}
+    versions = {package: load_version(package) for package in packages}
+    builds = {package: _scm_build(version) for package, version in versions.items()}
     dirty = [package for package, (_, is_dirty) in builds.items() if is_dirty]
     if dirty:
-        print(f"Keeping existing Conda pins because these dependencies are dirty: {', '.join(dirty)}.")
-        return
-    missing = [package for package, (revision, _) in builds.items() if revision is None]
+        raise SystemExit(
+            f"Cannot refresh Conda pins for dirty dependencies: {', '.join(dirty)}. "
+            "Commit or stash their changes, reinstall clean builds, and retry."
+        )
+    missing = [
+        package for package, (revision, _) in builds.items()
+        if revision is None and installed_commit_id(package, versions[package]) is None
+    ]
     if missing:
-        print(f"Keeping existing Conda pins because these dependencies have no Git revision: {', '.join(missing)}.")
-        return
+        raise SystemExit(
+            f"Cannot refresh Conda pins because these dependencies have no recorded Git revision: "
+            f"{', '.join(missing)}. Reinstall them from clean Git builds and retry."
+        )
     if not builds:
         return
 
@@ -107,7 +116,7 @@ def conda_issue(spec, installed):
 
 
 def git_dependency_issue(spec, git_distributions, distribution=None):
-    # Prefer pip's recorded commit. For a locally built wheel use its SCM version.
+    # Prefer pip's recorded commit, then look for setuptools-scm build metadata.
     remote, sep, expected = spec[4:].split("#", 1)[0].rpartition("@")
     if not sep or not _GIT_REVISION.fullmatch(expected):
         return f"expected a Git commit hash in {spec}"
@@ -125,6 +134,8 @@ def git_dependency_issue(spec, git_distributions, distribution=None):
         actual, dirty = _scm_build(dist.version)
         if dirty:
             return f"{package} is a dirty build ({dist.version}), expected {expected}"
+        if actual is None:
+            actual = installed_commit_id(package.replace("-", "_"), dist.version)
     if not isinstance(actual, str) or not _GIT_REVISION.fullmatch(actual):
         return f"{package} has no recorded Git revision, expected {expected}"
     expected, actual = expected.lower(), actual.lower()

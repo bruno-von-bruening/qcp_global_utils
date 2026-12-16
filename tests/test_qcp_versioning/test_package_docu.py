@@ -1,5 +1,6 @@
 import sys
 from stat import S_IMODE
+from types import SimpleNamespace
 
 import pytest
 
@@ -111,6 +112,15 @@ def test_in_place_cleans_up_if_replace_fails(recipe, monkeypatch):
         package_docu.main("qcpAPI", ["qcp_objects"], str(recipe), test=False, in_place=True)
     assert recipe.read_text() == RECIPE
     assert list(recipe.parent.iterdir()) == [recipe]
+
+
+def test_in_place_export_pins_a_tagged_build(recipe, monkeypatch):
+    monkeypatch.setattr(package_docu, "load_version", lambda name: "0.2.0")
+    monkeypatch.setitem(sys.modules, "qcp_objects._version", SimpleNamespace(__commit_id__="gd538672fe"))
+
+    package_docu.main_parser("example", ["qcp_objects"], argv=["--in-place", "-f", str(recipe)])
+
+    assert recipe.read_text() == RECIPE.replace(f"{REPO}@0000000", PIN)
 
 
 def test_default_cli_still_exports_a_separate_recipe_and_version_report(recipe, monkeypatch):

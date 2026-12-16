@@ -23,9 +23,11 @@ def test_recipe_checks_installed_records(tmp_path, monkeypatch):
         "renamed": SimpleNamespace(
             version="1.0", read_text=lambda _: '{"vcs_info":{"vcs":"git","commit_id":"abcdef123fff"}}'
         ),
+        "released": SimpleNamespace(version="1.0.0", read_text=lambda _: None),
         "dirty": SimpleNamespace(version="1.0+gaabbccdde.d20261215", read_text=lambda _: None),
     }
     monkeypatch.setattr(git_hooks.metadata, "distribution", distributions.__getitem__)
+    monkeypatch.setitem(sys.modules, "released._version", SimpleNamespace(__commit_id__="gdeadbeef0"))
     recipe = """name: analysis
 dependencies:
   - numpy=1.26
@@ -33,6 +35,7 @@ dependencies:
   - pip:
     - ..
     - git+ssh://git@example.test/remote.git@abcdef123
+    - git+ssh://git@example.test/released.git@deadbeef0
     - git+ssh://git@example.test/dirty.git@aabbccdde
 """
 
@@ -58,9 +61,11 @@ def checkout(tmp_path, monkeypatch):
     return recipe
 
 
-def test_pre_commit_stages_only_the_refreshed_recipe(checkout, monkeypatch):
+@pytest.mark.parametrize("version", ["0.2.1.dev18+gd538672fe", "0.2.1"])
+def test_pre_commit_stages_only_the_refreshed_recipe(checkout, monkeypatch, version):
     monkeypatch.setenv("CONDA_PREFIX", sys.prefix)
     monkeypatch.setenv("CONDA_DEFAULT_ENV", "project-env")
+    monkeypatch.delitem(sys.modules, "hook_test_module", raising=False)
     source = Path("src")
     source.mkdir()
     (source / "hook_test_module.py").write_text("VALUE = 1\n")
@@ -73,7 +78,9 @@ def test_pre_commit_stages_only_the_refreshed_recipe(checkout, monkeypatch):
         "import sys\n"
         f"Path(sys.argv[-1]).write_text({new!r})\n"
     )
-    monkeypatch.setattr(git_hooks, "load_version", lambda package: "0.2.1.dev18+gd538672fe")
+    monkeypatch.setattr(git_hooks, "load_version", lambda package: version)
+    if version == "0.2.1":
+        monkeypatch.setitem(sys.modules, "dependency._version", SimpleNamespace(__commit_id__="gd538672fe"))
     monkeypatch.setattr(sys, "argv", ["hook", "pre-commit"])
     # A real temporary Git checkout and exporter exercise argument passing and staging.
     git_hooks.run_hook(checkout, [sys.executable, "-c", script], ["dependency"], "project")
@@ -85,14 +92,33 @@ def test_pre_commit_stages_only_the_refreshed_recipe(checkout, monkeypatch):
     assert list(checkout.parent.iterdir()) == [checkout]
 
 
-def test_pre_commit_keeps_dirty_pins_and_rejects_unstaged_recipe(checkout, monkeypatch):
-    monkeypatch.setattr(git_hooks, "load_version", lambda package: "0.2.1.dev18+gd538672fe.d20261215")
-    git_hooks.refresh_pins(checkout, ["exporter-must-not-run"], ["dependency"])
+@pytest.mark.parametrize(("version", "message"), [
+    ("0.2.1.dev18+gd538672fe.d20261215", "dirty dependencies: dependency"),
+    ("0.2.1", "no recorded Git revision: dependency"),
+])
+def test_refresh_rejects_unpinnable_dependencies(checkout, monkeypatch, version, message):
+    monkeypatch.setattr(git_hooks, "load_version", lambda package: version)
+    monkeypatch.delitem(sys.modules, "dependency._version", raising=False)
+    with pytest.raises(SystemExit, match=message):
+        git_hooks.refresh_pins(checkout, ["exporter-must-not-run"], ["dependency"])
     assert git_hooks.git("diff", "--name-only") == ""
+
+
+def test_refresh_rejects_unstaged_recipe(checkout):
     checkout.write_text(checkout.read_text() + "# an unstaged edit\n")
     with pytest.raises(SystemExit, match="unstaged changes"):
         git_hooks.refresh_pins(checkout, ["exporter-must-not-run"], ["dependency"])
     assert git_hooks.git("diff", "--name-only") == str(checkout)
+
+
+def test_refresh_does_not_replace_an_up_to_date_recipe(checkout, monkeypatch):
+    monkeypatch.setattr(git_hooks, "load_version", lambda package: "0.2.1.dev18+gd538672fe")
+    original = checkout.stat()
+
+    git_hooks.refresh_pins(checkout, [sys.executable, "-c", "pass"], ["dependency"])
+
+    assert checkout.stat().st_ino == original.st_ino
+    assert git_hooks.git("diff", "--name-only") == ""
 
 
 def test_pre_push_reads_the_proposed_commit_recipe(checkout, tmp_path, monkeypatch):
