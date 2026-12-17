@@ -31,10 +31,13 @@ def check_file(string):
     else:
         raise ValueError(f"Not a string (so not even a file: {string}")
 def check_dump_file(string):
+    """Validate the path and filename without reading the file contents."""
+    # file_handling imports the Pydantic types defined in this module.
+    from qcp_global_utils.environment.file_handling import is_json_or_yaml
+
     check_file(string)
-    dump_extensions=['yaml','json']
-    if not any([ string.lower().endswith('.'+x) for x in dump_extensions]):
-        raise ValueError(f"Expected dump_file to end with one of  {dump_extensions}, got {string}")
+    if not is_json_or_yaml(string):
+        raise ValueError(f"Expected a JSON or YAML filename, got {string}")
     return string
 directory=Annotated[str, BeforeValidator(check_dir)]
 pdtc_file=Annotated[str, BeforeValidator(check_file)]

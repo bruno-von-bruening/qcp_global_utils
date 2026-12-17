@@ -1,4 +1,5 @@
 import gzip
+import io
 import lzma
 import shutil
 from tempfile import NamedTemporaryFile
@@ -149,61 +150,78 @@ class temporary_file(temporary_file_base):
             self.remove_src(verbose=verbose)
             self.remove_tmp(verbose=verbose)
 
+_COMPRESSED_OPENERS = {".gz": gzip.open, ".xz": lzma.open}
+
+
+def _data_filename(the_file):
+    filename = os.fspath(the_file).lower()
+    stem, suffix = os.path.splitext(filename)
+    return stem if suffix in _COMPRESSED_OPENERS else filename
+
+
 def is_json_file(the_file) -> bool:
-    """ Check if the file is json file by its ending """
-    return the_file.upper().endswith( '.JSON' )
+    """Recognize JSON filenames, including compressed files."""
+    return _data_filename(the_file).endswith((".json", ".jsn"))
+
+
 def is_yaml_file(the_file) -> bool:
-    """ Check if the file is yaml file by its ending """
-    return any(the_file.upper().endswith( f'.{x}') for x in ['YAML','YML'] )
+    """Recognize YAML filenames, including compressed files."""
+    return _data_filename(the_file).endswith((".yaml", ".yml"))
+
+
 @val_call
 def is_json_or_yaml(the_file) -> bool:
-    """ Check if the file is json or yaml file by its ending """
+    """Recognize plain or compressed JSON and YAML filenames."""
     return is_json_file(the_file) or is_yaml_file(the_file)
+
+
 @val_call
 def load_json_or_yaml(the_file) -> Tuple[dict, list]:
-    """ """ 
-    def read_the_file(the_file):
-        # Read the file
-        with open(the_file, 'r') as rd:
-            content=rd.read()
-        
-        # Process the content to object
-        if is_json_file(the_file):
-            content=json.loads(content)
-        elif is_yaml_file(the_file):
-            content=yaml.safe_load(content)
-        else:
-            raise Exception(f"Unkown ending of file (\'{the_file}\')")
-        return content
-    
+    """Parse a plain, gzip, or XZ file directly from its input stream."""
     try:
-        content=read_the_file(the_file)
+        if is_json_file(the_file):
+            load = json.load
+        elif is_yaml_file(the_file):
+            load = yaml.safe_load
+        else:
+            raise ValueError(f"Unknown file extension: {the_file}")
+        suffix = os.path.splitext(os.fspath(the_file))[1].lower()
+        opener = _COMPRESSED_OPENERS.get(suffix, open)
+        with opener(the_file, "rt") as stream:
+            return load(stream)
     except Exception as ex:
-        raise Exception(f"Could not process file (\'{the_file}\') as yaml or json file:\n error={ex}")
+        raise Exception(f"Could not process file ('{the_file}') as yaml or json file:\n error={ex}") from ex
 
-    return content
 
 @val_call
-def dump_content_to_file(content, output_file:str) -> pdtc_file:
-    """ Give an object to drop and the name of the outputfile
-    The outputfile needs to have a recognized extension (at the moment yaml or json) to dump it automatically"""
-    def extension_match(ext):
-        return output_file.lower().endswith( '.'+ext.lstrip('.'))
-    def dump_yaml(content, wr):
-        yaml.safe_dump(content, wr)
-    def dump_json(content, wr):
-        json.dump(content, wr)
+def dump_content_to_file(content, output_file: str, *, compact_json: bool = False) -> pdtc_file:
+    """Atomically write plain, gzip, or XZ JSON/YAML and return the output path.
 
-    def func_map():
-        if extension_match('yaml'): func=dump_yaml
-        elif extension_match('json'): func=dump_json
-        else: raise Exception(f"No default dumping procedure implemented for this extension: {output_file}")
-        return func
+    compact_json removes JSON separator whitespace and rejects non-finite numbers.
+    """
+    if is_json_file(output_file):
+        dump = json.dump
+        options = {"separators": (",", ":"), "allow_nan": False} if compact_json else {}
+    elif is_yaml_file(output_file):
+        dump = yaml.safe_dump
+        options = {}
+    else:
+        raise ValueError(f"No default dumping procedure implemented for this extension: {output_file}")
 
-    func=func_map()
-    with open(output_file, 'w') as wr:
-        func(content, wr)
+    suffix = os.path.splitext(output_file)[1].lower()
+    opener = _COMPRESSED_OPENERS.get(suffix)
+    temporary = NamedTemporaryFile(dir=os.path.dirname(output_file) or ".", delete=False)
+    try:
+        with temporary:
+            stream = opener(temporary, "wt") if opener else io.TextIOWrapper(temporary)
+            with stream:
+                dump(content, stream, **options)
+        os.replace(temporary.name, output_file)
+    finally:
+        if os.path.lexists(temporary.name):
+            os.unlink(temporary.name)
     return output_file
+
 
 @validate_call
 def compress_file(
