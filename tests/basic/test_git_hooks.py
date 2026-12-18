@@ -136,7 +136,10 @@ def test_pre_push_reads_the_proposed_commit_recipe(checkout, tmp_path, monkeypat
         sys, "stdin", io.StringIO(f"refs/heads/main {revision} refs/heads/main {'0' * len(revision)}\n")
     )
 
+    tested = []
+    monkeypatch.setattr(git_hooks, "_test_push", lambda recipe, commits, command: tested.append((commits, command)))
     git_hooks.pre_push(checkout, ["origin", "remote"], "project")
+    assert tested == [([revision], ("python", "-B", "-I", "-m", "pytest"))]
     with pytest.raises(SystemExit, match="recipe declares wrong-env"):
         git_hooks.pre_push(checkout, [], "project")
 

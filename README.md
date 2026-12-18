@@ -39,3 +39,17 @@ existing callers.
 
 `model_dump()` returns `code` and `reported_version`. Use those values for exact
 provenance checks. The normalized views are available as Python properties.
+
+
+## Pre-push tests
+
+Enable the repository hook with `git config core.hooksPath .githooks` after installing
+the project's Conda recipe. The shared pre-push hook validates the local recipe,
+builds a fresh `test_<recipe name>` environment for each distinct commit being
+pushed, and runs `python -B -I -m pytest` from that commit's checkout. Its pytest
+configuration controls discovery. A failing build or test blocks the push.
+
+Repositories using `qcp_global_utils.git_hooks.run_hook` get this behavior by
+default. Include pytest and the project installation in the Conda recipe.
+Pass a command sequence as `pre_push_test` to customize the test invocation, or
+pass `None` for recipe checks alone.

@@ -190,13 +190,12 @@ def _pushed_commits():
     return sorted(commits)
 
 
-def _test_push(recipe, hook_args, command):
+def _test_push(recipe, commits, command):
     """Run a test command in a fresh Conda environment for each proposed commit."""
     from fcntl import LOCK_EX, flock
 
     if isinstance(command, (str, bytes)) or not command:
         raise ValueError("pre_push_test must be a nonempty sequence of command arguments")
-    commits = _pushed_commits() if hook_args else [git("rev-parse", "--verify", "HEAD^{commit}")]
     if not commits:
         return
 
@@ -240,16 +239,22 @@ def _test_push(recipe, hook_args, command):
                                cwd=checkout, env=env, check=True)
 
 
-def pre_push(recipe, hook_args, project_distribution, *, git_distributions=None, pre_push_test=None):
+def pre_push(recipe, hook_args, project_distribution, *, git_distributions=None, pre_push_test=True):
     """Check proposed committed recipes against the environment running this hook."""
-    if pre_push_test is not None:
-        _test_push(recipe, hook_args, pre_push_test)
+    # Git supplies proposed refs on stdin once. Share the resolved commits across checks.
+    commits = _pushed_commits() if hook_args else None
+    if pre_push_test is not None and commits is None:
+        commits = [git("rev-parse", "--verify", "HEAD^{commit}")]
+
+    # An explicit test command retains the existing custom-command workflow.
+    if pre_push_test is not True and pre_push_test is not None:
+        _test_push(recipe, commits, pre_push_test)
         return
     git_distributions = git_distributions or {}
 
     # A Git push checks the committed recipes, while a manual run checks the working file.
     if hook_args:
-        recipes = {f"{commit[:12]}:{recipe}": git("show", f"{commit}:{recipe}") for commit in _pushed_commits()}
+        recipes = {f"{commit[:12]}:{recipe}": git("show", f"{commit}:{recipe}") for commit in commits}
     else:
         recipes = {str(recipe): recipe.read_text()}
 
@@ -264,10 +269,14 @@ def pre_push(recipe, hook_args, project_distribution, *, git_distributions=None,
         raise SystemExit("Conda environment does not match the recipe:\n  " + "\n  ".join(issues))
     print("Conda environment matches the recipe.")
 
+    # Discover this repository's tests using the interpreter in its fresh test environment.
+    if pre_push_test is True:
+        _test_push(recipe, commits, ("python", "-B", "-I", "-m", "pytest"))
+
 
 def run_hook(recipe, exporter, packages, project_distribution, *,
-             git_distributions=None, source="src", pre_push_test=None):
-    """Dispatch Git hooks. Set pre_push_test to run argv in a fresh Conda environment."""
+             git_distributions=None, source="src", pre_push_test=True):
+    """Dispatch Git hooks. Run pytest by default, pass argv for a custom test, or None for recipe checks only."""
     # Run both commands from the repository root.
     if len(sys.argv) < 2:
         raise SystemExit("Expected pre-commit or pre-push.")

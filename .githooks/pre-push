@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Use the installed shared hook to check the recipe and test the proposed commits.
+exec "${CONDA_EXE:-conda}" run --no-capture-output -n qcp_global_utils python -c '
+from qcp_global_utils.git_hooks import run_hook
+run_hook("install/qcp_global_utils_env.yaml", (), (), "qcp_global_utils")
+' pre-push "$@"
